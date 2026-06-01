@@ -127,7 +127,7 @@ Here are the features that are currently supported by yutu 🟢, and the ones th
     </tr>
     <tr>
       <td>communityPosts</td>
-      <td>🟢 get (YouTube web)</td>
+      <td>🟢 get (YouTube web, optional comments/replies)</td>
       <td>0</td>
       <td>tool</td>
     </tr>

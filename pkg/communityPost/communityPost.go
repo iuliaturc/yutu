@@ -4,6 +4,7 @@
 package communityPost
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,31 +26,50 @@ var (
 	errMissingPostLocator = errors.New("url or post_id is required")
 	errMissingInitialData = errors.New("ytInitialData was not found")
 	errMissingPost        = errors.New("community post was not found in ytInitialData")
+	errMissingWebConfig   = errors.New("ytcfg web config was not found")
 )
 
 const defaultWebBaseURL = "https://www.youtube.com"
 
 type CommunityPost struct {
 	*common.Fields
-	URL        string       `yaml:"url" json:"url,omitempty"`
-	PostID     string       `yaml:"post_id" json:"post_id,omitempty"`
-	WebBaseURL string       `yaml:"-" json:"-"`
-	HTTPClient *http.Client `yaml:"-" json:"-"`
+	URL             string       `yaml:"url" json:"url,omitempty"`
+	PostID          string       `yaml:"post_id" json:"post_id,omitempty"`
+	IncludeComments bool         `yaml:"include_comments" json:"include_comments,omitempty"`
+	IncludeReplies  bool         `yaml:"include_replies" json:"include_replies,omitempty"`
+	MaxReplies      int64        `yaml:"max_replies" json:"max_replies,omitempty"`
+	WebBaseURL      string       `yaml:"-" json:"-"`
+	HTTPClient      *http.Client `yaml:"-" json:"-"`
 }
 
 type Post struct {
-	ID              string  `yaml:"id" json:"id,omitempty"`
-	URL             string  `yaml:"url" json:"url,omitempty"`
-	Author          string  `yaml:"author" json:"author,omitempty"`
-	AuthorChannelID string  `yaml:"author_channel_id" json:"author_channel_id,omitempty"`
-	PublishedText   string  `yaml:"published_text" json:"published_text,omitempty"`
-	Text            string  `yaml:"text" json:"text,omitempty"`
-	VoteCount       string  `yaml:"vote_count" json:"vote_count,omitempty"`
-	ReplyCount      string  `yaml:"reply_count" json:"reply_count,omitempty"`
-	Images          []Image `yaml:"images,omitempty" json:"images,omitempty"`
-	Videos          []Video `yaml:"videos,omitempty" json:"videos,omitempty"`
-	Polls           []Poll  `yaml:"polls,omitempty" json:"polls,omitempty"`
-	Source          string  `yaml:"source" json:"source,omitempty"`
+	ID              string    `yaml:"id" json:"id,omitempty"`
+	URL             string    `yaml:"url" json:"url,omitempty"`
+	Author          string    `yaml:"author" json:"author,omitempty"`
+	AuthorChannelID string    `yaml:"author_channel_id" json:"author_channel_id,omitempty"`
+	PublishedText   string    `yaml:"published_text" json:"published_text,omitempty"`
+	Text            string    `yaml:"text" json:"text,omitempty"`
+	VoteCount       string    `yaml:"vote_count" json:"vote_count,omitempty"`
+	ReplyCount      string    `yaml:"reply_count" json:"reply_count,omitempty"`
+	CommentCount    string    `yaml:"comment_count" json:"comment_count,omitempty"`
+	Comments        []Comment `yaml:"comments,omitempty" json:"comments,omitempty"`
+	Images          []Image   `yaml:"images,omitempty" json:"images,omitempty"`
+	Videos          []Video   `yaml:"videos,omitempty" json:"videos,omitempty"`
+	Polls           []Poll    `yaml:"polls,omitempty" json:"polls,omitempty"`
+	Source          string    `yaml:"source" json:"source,omitempty"`
+}
+
+type Comment struct {
+	ID              string    `yaml:"id" json:"id,omitempty"`
+	ParentID        string    `yaml:"parent_id" json:"parent_id,omitempty"`
+	Author          string    `yaml:"author" json:"author,omitempty"`
+	AuthorChannelID string    `yaml:"author_channel_id" json:"author_channel_id,omitempty"`
+	Text            string    `yaml:"text" json:"text,omitempty"`
+	PublishedText   string    `yaml:"published_text" json:"published_text,omitempty"`
+	LikeCount       string    `yaml:"like_count" json:"like_count,omitempty"`
+	ReplyCount      string    `yaml:"reply_count" json:"reply_count,omitempty"`
+	ReplyLevel      int64     `yaml:"reply_level" json:"reply_level,omitempty"`
+	Replies         []Comment `yaml:"replies,omitempty" json:"replies,omitempty"`
 }
 
 type Image struct {
@@ -124,8 +144,9 @@ func (c *CommunityPost) Fetch() (*Post, error) {
 	if err != nil {
 		return nil, errors.Join(errGetCommunityPost, err)
 	}
+	html := string(body)
 
-	initialData, err := extractInitialData(string(body))
+	initialData, err := extractInitialData(html)
 	if err != nil {
 		return nil, errors.Join(errGetCommunityPost, err)
 	}
@@ -141,6 +162,18 @@ func (c *CommunityPost) Fetch() (*Post, error) {
 	}
 	post.URL = postURL
 	post.Source = "youtube-web"
+	if c.IncludeComments {
+		cfg, err := extractWebConfig(html)
+		if err != nil {
+			return nil, errors.Join(errGetCommunityPost, err)
+		}
+		comments, count, err := c.fetchComments(ctx, client, cfg, initialData)
+		if err != nil {
+			return nil, errors.Join(errGetCommunityPost, err)
+		}
+		post.CommentCount = count
+		post.Comments = comments
+	}
 	return post, nil
 }
 
@@ -230,6 +263,147 @@ func extractInitialData(html string) (any, error) {
 	return nil, errMissingInitialData
 }
 
+func extractWebConfig(html string) (map[string]any, error) {
+	apiKeyIdx := strings.Index(html, "INNERTUBE_API_KEY")
+	if apiKeyIdx < 0 {
+		return nil, errMissingWebConfig
+	}
+	setIdx := strings.LastIndex(html[:apiKeyIdx], "ytcfg.set(")
+	if setIdx < 0 {
+		return nil, errMissingWebConfig
+	}
+	start := strings.Index(html[setIdx:], "{")
+	if start < 0 {
+		return nil, errMissingWebConfig
+	}
+	start += setIdx
+	end, ok := scanJSONEnd(html, start)
+	if !ok {
+		return nil, errMissingWebConfig
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(html[start:end]), &cfg); err != nil {
+		return nil, err
+	}
+	if stringValue(cfg["INNERTUBE_API_KEY"]) == "" {
+		return nil, errMissingWebConfig
+	}
+	if _, ok := asMap(cfg["INNERTUBE_CONTEXT"]); !ok {
+		return nil, errMissingWebConfig
+	}
+	return cfg, nil
+}
+
+func (c *CommunityPost) fetchComments(ctx context.Context, client *http.Client, cfg map[string]any, initialData any) ([]Comment, string, error) {
+	token := firstContinuationToken(initialData)
+	if token == "" {
+		return nil, "", nil
+	}
+
+	var comments []Comment
+	var commentCount string
+	maxResults := c.MaxResults
+	if maxResults <= 0 {
+		maxResults = 20
+	}
+
+	for token != "" && int64(len(comments)) < maxResults {
+		res, err := c.fetchContinuation(ctx, client, cfg, token)
+		if err != nil {
+			return nil, commentCount, err
+		}
+		if commentCount == "" {
+			commentCount = parseCommentCount(res)
+		}
+
+		pageComments := commentsFromResponse(res)
+		for i := range pageComments {
+			if int64(len(comments)) >= maxResults {
+				break
+			}
+			if c.IncludeReplies {
+				replies, err := c.fetchReplies(ctx, client, cfg, res, pageComments[i].ID)
+				if err != nil {
+					return nil, commentCount, err
+				}
+				pageComments[i].Replies = replies
+			}
+			comments = append(comments, pageComments[i])
+		}
+		token = nextContinuationTokenForTarget(res, "comments-section")
+	}
+	return comments, commentCount, nil
+}
+
+func (c *CommunityPost) fetchReplies(ctx context.Context, client *http.Client, cfg map[string]any, topLevelResponse map[string]any, commentID string) ([]Comment, error) {
+	token := replyContinuationToken(topLevelResponse, commentID)
+	if token == "" {
+		return nil, nil
+	}
+
+	var replies []Comment
+	maxReplies := c.MaxReplies
+	if maxReplies <= 0 {
+		maxReplies = 20
+	}
+
+	for token != "" && int64(len(replies)) < maxReplies {
+		res, err := c.fetchContinuation(ctx, client, cfg, token)
+		if err != nil {
+			return nil, err
+		}
+		pageReplies := commentsFromResponse(res)
+		for _, reply := range pageReplies {
+			if int64(len(replies)) >= maxReplies {
+				break
+			}
+			if reply.ParentID == "" {
+				reply.ParentID = commentID
+			}
+			replies = append(replies, reply)
+		}
+		token = nextReplyContinuationToken(res)
+	}
+	return replies, nil
+}
+
+func (c *CommunityPost) fetchContinuation(ctx context.Context, client *http.Client, cfg map[string]any, token string) (map[string]any, error) {
+	base := strings.TrimRight(c.WebBaseURL, "/")
+	if base == "" {
+		base = defaultWebBaseURL
+	}
+	apiURL := base + "/youtubei/v1/browse?key=" + url.QueryEscape(stringValue(cfg["INNERTUBE_API_KEY"]))
+	body := map[string]any{
+		"context":      cfg["INNERTUBE_CONTEXT"],
+		"continuation": token,
+	}
+	rawBody, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(rawBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; yutu/1.0)")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < http.StatusOK || res.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("unexpected continuation status %s", res.Status)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func scanJSONEnd(s string, start int) (int, bool) {
 	depth := 0
 	inString := false
@@ -315,6 +489,258 @@ func parsePostRenderer(renderer map[string]any) *Post {
 		post.Polls = collectPolls(attachment)
 	}
 	return post
+}
+
+func firstContinuationToken(v any) string {
+	var token string
+	walk(v, func(m map[string]any) {
+		if token != "" {
+			return
+		}
+		if renderer, ok := asMap(m["continuationItemRenderer"]); ok {
+			token = continuationToken(renderer)
+		}
+	})
+	return token
+}
+
+func nextContinuationTokenForTarget(v any, targetID string) string {
+	for _, cmdName := range []string{
+		"reloadContinuationItemsCommand",
+		"appendContinuationItemsAction",
+		"appendContinuationItemsCommand",
+	} {
+		if token := continuationTokenForCommand(v, cmdName, targetID); token != "" {
+			return token
+		}
+	}
+	return ""
+}
+
+func continuationTokenForCommand(v any, cmdName string, targetID string) string {
+	var token string
+	walk(v, func(m map[string]any) {
+		if token != "" {
+			return
+		}
+		cmd, ok := asMap(m[cmdName])
+		if !ok || stringValue(cmd["targetId"]) != targetID {
+			return
+		}
+		items, _ := cmd["continuationItems"].([]any)
+		for _, item := range items {
+			itemMap, ok := asMap(item)
+			if !ok {
+				continue
+			}
+			if renderer, ok := asMap(itemMap["continuationItemRenderer"]); ok {
+				token = continuationToken(renderer)
+				return
+			}
+		}
+	})
+	return token
+}
+
+func nextReplyContinuationToken(v any) string {
+	var token string
+	walk(v, func(m map[string]any) {
+		if token != "" {
+			return
+		}
+		for _, cmdName := range []string{
+			"reloadContinuationItemsCommand",
+			"appendContinuationItemsAction",
+			"appendContinuationItemsCommand",
+		} {
+			cmd, ok := asMap(m[cmdName])
+			if !ok || !strings.HasPrefix(stringValue(cmd["targetId"]), "comment-replies-item-") {
+				continue
+			}
+			items, _ := cmd["continuationItems"].([]any)
+			for _, item := range items {
+				itemMap, ok := asMap(item)
+				if !ok {
+					continue
+				}
+				if renderer, ok := asMap(itemMap["continuationItemRenderer"]); ok {
+					token = continuationToken(renderer)
+					return
+				}
+			}
+		}
+	})
+	return token
+}
+
+func replyContinuationToken(v any, commentID string) string {
+	var token string
+	walk(v, func(m map[string]any) {
+		if token != "" {
+			return
+		}
+		thread, ok := asMap(m["commentThreadRenderer"])
+		if !ok {
+			return
+		}
+		if commentIDFromThread(thread) != commentID {
+			return
+		}
+		if replies, ok := asMap(thread["replies"]); ok {
+			walk(replies, func(replyMap map[string]any) {
+				if token != "" {
+					return
+				}
+				if renderer, ok := asMap(replyMap["continuationItemRenderer"]); ok {
+					token = continuationToken(renderer)
+				}
+			})
+		}
+	})
+	return token
+}
+
+func commentsFromResponse(res map[string]any) []Comment {
+	entities := commentEntities(res)
+	keys := orderedCommentKeys(res)
+	out := make([]Comment, 0, len(keys))
+	for _, key := range keys {
+		entity := entities[key]
+		if entity == nil {
+			continue
+		}
+		comment := parseCommentEntity(entity)
+		if comment.ID != "" || comment.Text != "" {
+			out = append(out, comment)
+		}
+	}
+	return out
+}
+
+func commentEntities(v any) map[string]map[string]any {
+	entities := map[string]map[string]any{}
+	walk(v, func(m map[string]any) {
+		payload, ok := asMap(m["payload"])
+		if !ok {
+			return
+		}
+		entity, ok := asMap(payload["commentEntityPayload"])
+		if !ok {
+			return
+		}
+		key := stringValue(entity["key"])
+		if key != "" {
+			entities[key] = entity
+		}
+	})
+	return entities
+}
+
+func orderedCommentKeys(v any) []string {
+	var keys []string
+	walk(v, func(m map[string]any) {
+		thread, ok := asMap(m["commentThreadRenderer"])
+		if !ok {
+			return
+		}
+		if key := commentKeyFromThread(thread); key != "" {
+			keys = append(keys, key)
+		}
+	})
+	return keys
+}
+
+func parseCommentEntity(entity map[string]any) Comment {
+	properties, _ := asMap(entity["properties"])
+	author, _ := asMap(entity["author"])
+	toolbar, _ := asMap(entity["toolbar"])
+	content, _ := asMap(properties["content"])
+
+	comment := Comment{
+		ID:              stringValue(properties["commentId"]),
+		Author:          stringValue(author["displayName"]),
+		AuthorChannelID: stringValue(author["channelId"]),
+		Text:            stringValue(content["content"]),
+		PublishedText:   stringValue(properties["publishedTime"]),
+		LikeCount:       strings.TrimSpace(stringValue(toolbar["likeCountNotliked"])),
+		ReplyCount:      strings.TrimSpace(stringValue(toolbar["replyCount"])),
+		ReplyLevel:      intValue(properties["replyLevel"]),
+	}
+	if comment.ReplyCount == "" {
+		comment.ReplyCount = replyCountFromA11y(stringValue(toolbar["replyCountA11y"]))
+	}
+	if comment.ReplyLevel > 0 {
+		comment.ParentID = parentCommentID(comment.ID)
+	}
+	return comment
+}
+
+func parseCommentCount(v any) string {
+	var count string
+	walk(v, func(m map[string]any) {
+		if count != "" {
+			return
+		}
+		renderer, ok := asMap(m["commentsHeaderRenderer"])
+		if !ok {
+			return
+		}
+		count = textValue(renderer["commentsCount"])
+		if count == "" {
+			count = textValue(renderer["countText"])
+		}
+	})
+	return count
+}
+
+func continuationToken(renderer map[string]any) string {
+	endpoint, ok := asMap(renderer["continuationEndpoint"])
+	if !ok {
+		return ""
+	}
+	command, ok := asMap(endpoint["continuationCommand"])
+	if !ok {
+		return ""
+	}
+	return stringValue(command["token"])
+}
+
+func commentKeyFromThread(thread map[string]any) string {
+	viewModel, ok := asMap(thread["commentViewModel"])
+	if !ok {
+		return ""
+	}
+	inner, ok := asMap(viewModel["commentViewModel"])
+	if !ok {
+		return ""
+	}
+	return stringValue(inner["commentKey"])
+}
+
+func commentIDFromThread(thread map[string]any) string {
+	viewModel, ok := asMap(thread["commentViewModel"])
+	if !ok {
+		return ""
+	}
+	inner, ok := asMap(viewModel["commentViewModel"])
+	if !ok {
+		return ""
+	}
+	return stringValue(inner["commentId"])
+}
+
+func parentCommentID(commentID string) string {
+	if idx := strings.LastIndex(commentID, "."); idx > 0 {
+		return commentID[:idx]
+	}
+	return ""
+}
+
+func replyCountFromA11y(s string) string {
+	if s == "" {
+		return ""
+	}
+	return strings.Fields(s)[0]
 }
 
 func textValue(v any) string {
@@ -496,6 +922,34 @@ func WithPostID(postID string) Option {
 func WithOutput(output string) Option {
 	return func(c *CommunityPost) {
 		c.Output = output
+	}
+}
+
+func WithMaxResults(maxResults int64) Option {
+	return common.WithMaxResults[*CommunityPost](maxResults)
+}
+
+func WithIncludeComments(include bool) Option {
+	return func(c *CommunityPost) {
+		c.IncludeComments = include
+	}
+}
+
+func WithIncludeReplies(include bool) Option {
+	return func(c *CommunityPost) {
+		c.IncludeReplies = include
+	}
+}
+
+func WithMaxReplies(maxReplies int64) Option {
+	return func(c *CommunityPost) {
+		if maxReplies < 0 {
+			c.MaxReplies = 1
+		} else if maxReplies == 0 {
+			c.MaxReplies = 20
+		} else {
+			c.MaxReplies = maxReplies
+		}
 	}
 }
 

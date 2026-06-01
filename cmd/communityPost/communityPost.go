@@ -9,15 +9,19 @@ import (
 )
 
 const (
-	short       = "Fetch YouTube community posts"
-	long        = "Fetch YouTube community posts from public YouTube web pages."
+	short       = "Fetch YouTube community posts and replies"
+	long        = "Fetch YouTube community posts and optional comments/replies from public YouTube web pages."
 	urlUsage    = "YouTube community post URL"
 	postIDUsage = "YouTube community post ID"
 )
 
 var (
-	rawURL string
-	postID string
+	rawURL          string
+	postID          string
+	includeComments bool
+	includeReplies  bool
+	maxResults      int64
+	maxReplies      int64
 )
 
 var communityPostCmd = &cobra.Command{
