@@ -281,6 +281,7 @@ Available Commands:
   channelSection         Manage YouTube channel sections
   comment                Manage YouTube comments
   commentThread          Manage YouTube comment threads
+  communityPost          Fetch YouTube community posts
   completion             Generate the autocompletion script for the specified shell
   help                   Help about any command
   i18nLanguage           Manage YouTube i18n languages

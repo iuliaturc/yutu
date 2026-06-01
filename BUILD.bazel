@@ -25,6 +25,7 @@ go_library(
         "//cmd/channelSection",
         "//cmd/comment",
         "//cmd/commentThread",
+        "//cmd/communityPost",
         "//cmd/i18nLanguage",
         "//cmd/i18nRegion",
         "//cmd/member",

@@ -1,0 +1,20 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "communityPost",
+    srcs = ["communityPost.go"],
+    importpath = "github.com/eat-pray-ai/yutu/pkg/communityPost",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg",
+        "//pkg/common",
+        "//pkg/utils",
+        "@com_github_jedib0t_go_pretty_v6//table",
+    ],
+)
+
+go_test(
+    name = "communityPost_test",
+    srcs = ["communityPost_test.go"],
+    embed = [":communityPost"],
+)

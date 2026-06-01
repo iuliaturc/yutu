@@ -126,6 +126,12 @@ Here are the features that are currently supported by yutu 🟢, and the ones th
       <td>tool</td>
     </tr>
     <tr>
+      <td>communityPosts</td>
+      <td>🟢 get (YouTube web)</td>
+      <td>0</td>
+      <td>tool</td>
+    </tr>
+    <tr>
       <td><s>guideCategories</s></td>
       <td>🔴 <s>list deprecated API</s></td>
       <td>1</td>
